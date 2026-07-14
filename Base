@@ -1,0 +1,207 @@
+import React, { useState, useEffect, useMemo } from "react";
+import { base44 } from "@/api/base44Client";
+import { Plus, Pencil, Trash2, Layers } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import SubgroupForm from "@/components/finance/SubgroupForm";
+import MonthSelector from "@/components/finance/MonthSelector";
+import TransactionList from "@/components/finance/TransactionList";
+import { useToast } from "@/components/ui/use-toast";
+import { ensureDefaultCategories } from "@/lib/seedCategories";
+
+export default function Subgroups() {
+  const { toast } = useToast();
+  const now = new Date();
+  const [month, setMonth] = useState(now.getMonth() + 1);
+  const [year, setYear] = useState(now.getFullYear());
+  const [subgroups, setSubgroups] = useState([]);
+  const [transactions, setTransactions] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [creditCards, setCreditCards] = useState([]);
+  const [thirdParties, setThirdParties] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editItem, setEditItem] = useState(null);
+  const [selectedId, setSelectedId] = useState(null);
+
+  const fetchData = async () => {
+    setLoading(true);
+    const [sgs, txns, cats, cards, tps] = await Promise.all([
+    base44.entities.Subgroup.list(),
+    base44.entities.Transaction.list("-date", 500),
+    base44.entities.Category.list(),
+    base44.entities.CreditCard.list(),
+    base44.entities.ThirdParty.list()]
+    );
+    let finalCats = cats;
+    if (cats.length === 0) {
+      finalCats = await ensureDefaultCategories();
+    }
+    setSubgroups(sgs);
+    setTransactions(txns);
+    setCategories(finalCats);
+    setCreditCards(cards);
+    setThirdParties(tps);
+    setLoading(false);
+  };
+
+  useEffect(() => {fetchData();}, []);
+
+  const monthStr = String(month).padStart(2, "0");
+
+  const sgTotals = useMemo(() => {
+    const map = {};
+    subgroups.forEach((sg) => {
+      const sgTxns = transactions.filter(
+        (t) => t.subgroup_id === sg.id && t.date?.startsWith(`${year}-${monthStr}`)
+      );
+      const total = sgTxns.reduce((s, t) => s + (t.amount || 0), 0);
+      const thirdPartyTotal = sgTxns.filter((t) => t.is_third_party).reduce((s, t) => s + (t.amount || 0), 0);
+      map[sg.id] = { total, own: total - thirdPartyTotal, thirdParty: thirdPartyTotal, count: sgTxns.length };
+    });
+    return map;
+  }, [subgroups, transactions, year, monthStr]);
+
+  const selectedSgTransactions = useMemo(() => {
+    if (!selectedId) return [];
+    return transactions.filter(
+      (t) => t.subgroup_id === selectedId && t.date?.startsWith(`${year}-${monthStr}`)
+    );
+  }, [selectedId, transactions, year, monthStr]);
+
+  const handleDelete = async (id) => {
+    await base44.entities.Subgroup.delete(id);
+    toast({ title: "Subgrupo excluído" });
+    if (selectedId === id) setSelectedId(null);
+    fetchData();
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center h-64">
+        <div className="w-8 h-8 border-4 border-gray-200 border-t-gray-800 rounded-full animate-spin" />
+      </div>);
+
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Despesas</h1>
+          <p className="text-sm text-muted-foreground">Crie grupos de despesas adicionais (ex: Financiamento Habitacional)</p>
+        </div>
+        <div className="flex items-center gap-3">
+          <MonthSelector month={month} year={year} onChange={(m, y) => {setMonth(m);setYear(y);}} />
+          <Button onClick={() => {setEditItem(null);setFormOpen(true);}} className="rounded-xl gap-2">
+            <Plus className="h-4 w-4" /> Novo Subgrupo
+          </Button>
+        </div>
+      </div>
+
+      {subgroups.length === 0 ?
+      <div className="text-center py-16">
+          <Layers className="h-12 w-12 mx-auto text-muted-foreground/40 mb-4" />
+          <p className="text-muted-foreground">Nenhum subgrupo cadastrado</p>
+          <Button variant="outline" className="mt-4 rounded-xl" onClick={() => setFormOpen(true)}>
+            Adicionar Subgrupo
+          </Button>
+        </div> :
+
+      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {subgroups.map((sg) => {
+          const info = sgTotals[sg.id] || { total: 0, own: 0, thirdParty: 0, count: 0 };
+          const isSelected = selectedId === sg.id;
+          return (
+            <div
+              key={sg.id}
+              onClick={() => setSelectedId(isSelected ? null : sg.id)}
+              className={`cursor-pointer rounded-2xl border border-gray-100 bg-white overflow-hidden transition-all hover:border-gray-200 ${
+              isSelected ? "ring-2 ring-offset-2 ring-violet-400" : ""}`
+              }>
+              
+                <div className="p-5">
+                  <div className="flex items-start justify-between">
+                    <div className="flex items-center gap-3">
+                      <div
+                      className="w-12 h-12 rounded-xl flex items-center justify-center"
+                      style={{ backgroundColor: (sg.color || "#7c3aed") + "20" }}>
+                      
+                        <Layers className="h-5 w-5" style={{ color: sg.color || "#7c3aed" }} />
+                      </div>
+                      <div>
+                        <p className="font-semibold">{sg.name}</p>
+                        {sg.description && <p className="text-xs text-muted-foreground">{sg.description}</p>}
+                      </div>
+                    </div>
+                    <div className="flex gap-1">
+                      <button
+                      onClick={(e) => {e.stopPropagation();setEditItem(sg);setFormOpen(true);}}
+                      className="p-1.5 rounded-lg hover:bg-muted transition-colors">
+                      
+                        <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                      </button>
+                      <button
+                      onClick={(e) => {e.stopPropagation();handleDelete(sg.id);}}
+                      className="p-1.5 rounded-lg hover:bg-red-50 transition-colors">
+                      
+                        <Trash2 className="h-3.5 w-3.5 text-red-400" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-gray-50 space-y-1.5">
+                    <div className="flex justify-between text-sm">
+                      <span className="text-muted-foreground">Total no mês</span>
+                      <span className="font-bold" style={{ color: sg.color || "#7c3aed" }}>
+                        {info.total.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-xs">
+                      <span className="text-muted-foreground">Seus gastos</span>
+                      <span>{info.own.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</span>
+                    </div>
+                    {info.thirdParty > 0 &&
+                  <div className="flex justify-between text-xs">
+                        <span className="text-amber-600">Terceiros</span>
+                        <span className="text-amber-600">{info.thirdParty.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}</span>
+                      </div>
+                  }
+                    <p className="text-[11px] text-muted-foreground">{info.count} lançamento{info.count !== 1 ? "s" : ""}</p>
+                  </div>
+                </div>
+              </div>);
+
+        })}
+        </div>
+      }
+
+      {selectedId &&
+      <div className="bg-white rounded-2xl border border-gray-100 p-5">
+          <h3 className="text-sm font-semibold mb-4">
+            Lançamentos — {subgroups.find((s) => s.id === selectedId)?.name}
+          </h3>
+          <TransactionList
+          transactions={selectedSgTransactions}
+          categories={categories}
+          creditCards={creditCards}
+          thirdParties={thirdParties}
+          subgroups={subgroups}
+          onEdit={() => {}}
+          onDelete={async (id) => {
+            await base44.entities.Transaction.delete(id);
+            toast({ title: "Lançamento excluído" });
+            fetchData();
+          }} />
+        
+        </div>
+      }
+
+      <SubgroupForm
+        open={formOpen}
+        onOpenChange={(v) => {setFormOpen(v);if (!v) setEditItem(null);}}
+        onSaved={fetchData}
+        editItem={editItem} />
+      
+    </div>);
+
+}
